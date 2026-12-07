@@ -36,8 +36,9 @@
     .badge {
       display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px;
       border-radius: 999px; background: var(--primary-soft); color: var(--primary);
-      font-size: 13px; font-weight: 600; white-space: nowrap;
+      font-size: 13px; font-weight: 600; white-space: nowrap; max-width: 100%; min-width: 0;
     }
+    .badge span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
     .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
     .dot.listening { background: var(--ok); box-shadow: 0 0 0 4px rgba(22,163,74,.14); }
     .dot.busy { background: var(--warn); box-shadow: 0 0 0 4px rgba(245,158,11,.14); }
@@ -126,6 +127,9 @@
       .card { padding: 16px; }
       .btn, .seg-btn { padding: 10px 14px; }
       .toolbar { gap: 8px; }
+      /* 手机端徽章只显示短状态，完整内容在下方状态行 */
+      .badge { align-self: flex-start; max-width: 100%; }
+      #statusText { display: none; }
     }
   </style>
 </head>
@@ -136,7 +140,7 @@
         <h1>中日实时同传</h1>
         <p class="subtitle">自动识别中文 / 日语，实时翻译成另一种语言并朗读</p>
       </div>
-      <div class="badge"><span id="statusDot" class="dot"></span><span id="statusText">未开始</span></div>
+      <div class="badge"><span id="statusDot" class="dot"></span><span id="statusShort">就绪</span><span id="statusText">未开始</span></div>
     </header>
 
     <section class="card">
@@ -273,7 +277,7 @@
       btnTestXfZh: $('btnTestXfZh'), btnTestXfJa: $('btnTestXfJa'),
       btnSaveCfg: $('btnSaveCfg'), btnClearCfg: $('btnClearCfg'),
       autoSpeak: $('autoSpeak'), bigText: $('bigText'), engineSel: $('engineSel'),
-      statusDot: $('statusDot'), statusText: $('statusText'), statusline: $('statusline'),
+      statusDot: $('statusDot'), statusText: $('statusText'), statusShort: $('statusShort'), statusline: $('statusline'),
       sourceTitle: $('sourceTitle'), targetTitle: $('targetTitle'),
       sourceStream: $('sourceStream'), targetStream: $('targetStream'),
       manualInput: $('manualInput'), btnManual: $('btnManual'), manualResult: $('manualResult'),
@@ -346,6 +350,7 @@
 
     function setStatus(text, type = '') {
       els.statusText.textContent = text;
+      els.statusShort.textContent = type === 'error' ? '异常' : type === 'listening' ? '收音中' : type === 'busy' ? '处理中' : '就绪';
       els.statusline.textContent = text;
       els.statusDot.className = 'dot' + (type ? ' ' + type : '');
     }
