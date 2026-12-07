@@ -592,10 +592,18 @@
     let webInterim = { zh: '', ja: '' };
     let webLastEngine = null;
     let webLockUntil = 0;
+    let webActiveEngine = null;
 
     function createWebRec(engine) {
       const rec = new SpeechRecognition();
-      rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
+      const p = detectPlatform();
+      // iOS Safari 的关键坑：continuous:true + interimResults:true 同时开，
+      // 会导致 isFinal 永远为 false、结果永不提交（麦克风授权了但不出字）。
+      // iOS 上必须用单次识别模式，每句结束自动重启。
+      const iosMode = p.isIOS;
+      rec.continuous = !iosMode;
+      rec.interimResults = !iosMode;
+      rec.maxAlternatives = 1;
       rec.lang = engine === 'zh' ? 'zh-CN' : 'ja-JP';
 
       rec.onresult = (event) => {
@@ -626,7 +634,13 @@
       };
 
       rec.onend = () => {
-        if (listening) setTimeout(() => { try { rec.start(); } catch (e) {} }, 250);
+        if (!listening) return;
+        // iOS 单次识别模式会自动结束，需重新拉起；加防抖避免频繁重启
+        clearTimeout(rec._restartTimer);
+        rec._restartTimer = setTimeout(() => {
+          if (!listening) return;
+          try { rec.start(); } catch (e) {}
+        }, iosMode ? 120 : 250);
       };
       return rec;
     }
@@ -647,6 +661,26 @@
       const dirKey = hasKana(text) || engine === 'ja' ? 'ja2zh' : 'zh2ja';
       if (mode === 'auto') { webLastEngine = engine; webLockUntil = Date.now() + 900; }
       addSegment(text, dirKey);
+
+      // iOS 自动模式：识别到日语假名就切到日语引擎，下一句按日语识别
+      if (mode === 'auto' && detectPlatform().isIOS) {
+        const wantJa = hasKana(text);
+        const cur = webActiveEngine;
+        if (cur && ((wantJa && cur === 'zh') || (!wantJa && cur === 'ja'))) {
+          switchWebEngine(wantJa ? 'ja' : 'zh');
+        }
+      }
+    }
+
+    // 切换当前活跃的浏览器识别引擎（iOS 单会话限制）
+    function switchWebEngine(next) {
+      if (webActiveEngine === next) return;
+      try { if (webRecs[webActiveEngine]) webRecs[webActiveEngine].stop(); } catch (e) {}
+      webActiveEngine = next;
+      webProcessed[next] = new Set();
+      webInterim[next] = '';
+      try { webRecs[next].start(); } catch (e) {}
+      renderInterim('');
     }
 
     function startWeb() {
@@ -655,16 +689,32 @@
       webInterim = { zh: '', ja: '' };
       webLastEngine = null; webLockUntil = 0;
       if (!webRecs.zh) { webRecs.zh = createWebRec('zh'); webRecs.ja = createWebRec('ja'); }
-      const engines = mode === 'auto' ? ['zh', 'ja'] : [mode === 'zh2ja' ? 'zh' : 'ja'];
+      const p = detectPlatform();
+      // iOS 同一时间只允许一个活跃识别会话，双引擎并行会互相抢占导致无输出。
+      // 自动模式在 iOS 上改为单引擎 + 按内容切换。
+      const engines = (mode === 'auto' && p.isIOS) ? ['zh'] : (mode === 'auto' ? ['zh', 'ja'] : [mode === 'zh2ja' ? 'zh' : 'ja']);
+      let started = 0;
       for (const e of engines) {
-        try { webRecs[e].start(); } catch (err) { setStatus('无法启动语音识别：' + err.message, 'error'); }
+        try { webRecs[e].start(); started++; }
+        catch (err) { setStatus('无法启动语音识别：' + err.message, 'error'); }
       }
-      setStatus('浏览器语音引擎已启动，正在收音。', 'listening');
+      if (started) {
+        webActiveEngine = engines[0];
+        if (p.isIOS && mode === 'auto') {
+          setStatus('iOS 模式：正在收音。若你说的是日语，说完一句后会自动切到日语识别。', 'listening');
+        } else {
+          setStatus('浏览器语音引擎已启动，正在收音。（iOS 请对着手机说话，说完一句会自动接续）', 'listening');
+        }
+      }
     }
 
     function stopWeb() {
-      for (const e of Object.keys(webRecs)) { try { webRecs[e].stop(); } catch (e) {} }
+      for (const e of Object.keys(webRecs)) {
+        clearTimeout(webRecs[e]._restartTimer);
+        try { webRecs[e].stop(); } catch (e) {}
+      }
       webInterim = { zh: '', ja: '' };
+      webActiveEngine = null;
     }
 
     // ================= 引擎 B：讯飞实时语音转写（国内直连） =================
@@ -1181,7 +1231,8 @@
       out.push('');
 
       // 1 页面是否正常加载
-      out.push(diagLine(!!window.XfyunSession, '页面脚本已加载', ''));
+      out.push(diagLine(typeof xfyunAuthUrl === 'function' && typeof XfyunSession === 'function',
+        '页面脚本已加载', ''));
       out.push(diagLine(location.protocol === 'https:' || location.hostname === 'localhost',
         'HTTPS 安全环境（麦克风必需）', location.protocol));
 
