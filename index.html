@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#2563eb" />
   <title>中日实时同传</title>
-  <script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
   <style>
     :root {
       --bg: #f5f7fb;
@@ -167,6 +166,9 @@
         <button id="btnClear" class="btn btn-ghost">清空</button>
       </div>
       <div id="statusline" class="statusline">准备就绪。</div>
+      <div class="toolbar" style="margin-bottom:0">
+        <button id="btnDiagTop" class="btn btn-ghost">打不开 / 没反应？点这里体检</button>
+      </div>
     </section>
 
     <section class="card">
@@ -185,6 +187,16 @@
         <button id="btnTestXfJa" class="btn btn-ghost">测试讯飞（日语）</button>
       </div>
       <div id="envNote" class="note blue" style="display:none"></div>
+    </section>
+
+    <section class="card" id="diagCard" style="display:none">
+      <h2>打不开？先看这里</h2>
+      <p class="tips" style="margin:0 0 10px">如果页面能打开但点「开始收音」没反应，按顺序点下面的按钮，能定位到卡在哪一步。</p>
+      <div class="toolbar" style="margin-bottom:0">
+        <button id="btnDiag" class="btn btn-primary">一键体检</button>
+        <button id="btnDiag2" class="btn btn-ghost">复制诊断信息</button>
+      </div>
+      <div id="diagOut" class="manual-result" style="margin-top:10px">点「一键体检」开始。</div>
     </section>
 
     <section class="card">
@@ -283,6 +295,8 @@
       manualInput: $('manualInput'), btnManual: $('btnManual'), manualResult: $('manualResult'),
       tagSecure: $('tagSecure'), tagSpeech: $('tagSpeech'), tagMic: $('tagMic'),
       tagTrans: $('tagTrans'), tagXfyun: $('tagXfyun'), envNote: $('envNote'), cfgStatus: $('cfgStatus'),
+      diagCard: $('diagCard'), btnDiag: $('btnDiag'), btnDiag2: $('btnDiag2'), diagOut: $('diagOut'),
+      btnDiagTop: $('btnDiagTop'),
       xfZhId: $('xfZhId'), xfZhKey: $('xfZhKey'), xfZhSecret: $('xfZhSecret'),
       xfJaId: $('xfJaId'), xfJaKey: $('xfJaKey'), xfJaSecret: $('xfJaSecret')
     };
@@ -1153,6 +1167,90 @@
       }
     }
 
+    // ================= 一键体检 =================
+    function diagLine(ok, name, detail) {
+      return (ok ? '✅ ' : '❌ ') + name + (detail ? ' —— ' + detail : '');
+    }
+
+    async function runDiag() {
+      const out = [];
+      const p = detectPlatform();
+      out.push('【设备】' + (p.isIOS ? 'iPhone / iPad' : '安卓或桌面') +
+        (p.isSafari ? ' · Safari' : '') + (p.isWeChat ? ' · ⚠️微信内置浏览器' : ''));
+      out.push('【地址】' + location.href);
+      out.push('');
+
+      // 1 页面是否正常加载
+      out.push(diagLine(!!window.XfyunSession, '页面脚本已加载', ''));
+      out.push(diagLine(location.protocol === 'https:' || location.hostname === 'localhost',
+        'HTTPS 安全环境（麦克风必需）', location.protocol));
+
+      // 2 浏览器语音引擎
+      if (!SpeechRecognition) {
+        out.push(diagLine(false, '浏览器语音引擎', '此浏览器不支持，必须用讯飞引擎'));
+      } else {
+        out.push(diagLine(p.isIOS || p.isSafari, '浏览器语音引擎',
+          p.isIOS || p.isSafari ? '走苹果服务，国内可用' : '走谷歌服务，国内不可用，需改用讯飞'));
+      }
+
+      // 3 麦克风
+      try {
+        const st = await navigator.mediaDevices.getUserMedia({ audio: true });
+        st.getTracks().forEach(t => t.stop());
+        out.push(diagLine(true, '麦克风权限', '正常'));
+      } catch (e) {
+        out.push(diagLine(false, '麦克风权限', e.name + '（需 https 且已授权）'));
+      }
+
+      // 4 翻译接口
+      try {
+        const url = new URL('https://api.mymemory.translated.net/get');
+        url.searchParams.set('q', '测试');
+        url.searchParams.set('langpair', 'zh-CN|ja');
+        url.searchParams.set('de', 'workbuddy.demo@example.com');
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 10000);
+        const res = await fetch(url.toString(), { signal: ctrl.signal });
+        clearTimeout(timer);
+        const data = await res.json();
+        out.push(diagLine(data.responseStatus === 200, '翻译接口',
+          data.responseStatus === 200 ? '正常' : ('返回 ' + data.responseStatus)));
+      } catch (e) {
+        out.push(diagLine(false, '翻译接口', e.message));
+      }
+
+      // 5 讯飞配置
+      out.push(diagLine(zhCfgOk(), '讯飞中文密钥', zhCfgOk() ? '已配置' : '未配置（安卓必填）'));
+      out.push(diagLine(jaCfgOk(), '讯飞日语密钥', jaCfgOk() ? '已配置' : '未配置（日语识别需开通小语种）'));
+
+      // 6 讯飞连通
+      if (zhCfgOk()) {
+        try {
+          await new Promise((resolve, reject) => {
+            const url = xfyunAuthUrl(XF_HOST_ZH, '/v2/iat', cfg.zhKey, cfg.zhSecret);
+            const ws = new WebSocket(url);
+            const timer = setTimeout(() => { try { ws.close(); } catch (e) {} reject(new Error('连接超时')); }, 12000);
+            ws.onopen = () => { clearTimeout(timer); ws.close(); resolve(); };
+            ws.onerror = () => { clearTimeout(timer); reject(new Error('服务器拒绝握手：密钥不对或未开通服务')); };
+            ws.onclose = () => { clearTimeout(timer); reject(new Error('握手失败')); };
+          });
+          out.push(diagLine(true, '讯飞服务器连接', '鉴权通过'));
+        } catch (e) {
+          out.push(diagLine(false, '讯飞服务器连接', e.message));
+        }
+      }
+
+      els.diagOut.textContent = out.join('\n');
+      els.diagCard.style.display = 'block';
+      els.diagCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+
+    async function copyDiag() {
+      const text = els.diagOut.textContent || '';
+      try { await navigator.clipboard.writeText(text); setStatus('诊断信息已复制，可直接发给我。'); }
+      catch (e) { setStatus('复制失败，请长按上方文字手动选择。', 'error'); }
+    }
+
     // ================= 手动翻译 / 复制 / 清空 =================
     async function manualTranslate() {
       const text = els.manualInput.value.trim();
@@ -1197,6 +1295,9 @@
     els.btnTestTrans.addEventListener('click', testTrans);
     els.btnTestXfZh.addEventListener('click', () => testXfyun('zh'));
     els.btnTestXfJa.addEventListener('click', () => testXfyun('ja'));
+    els.btnDiag.addEventListener('click', runDiag);
+    els.btnDiag2.addEventListener('click', copyDiag);
+    els.btnDiagTop.addEventListener('click', runDiag);
     els.btnSaveCfg.addEventListener('click', saveCfg);
     els.btnClearCfg.addEventListener('click', clearCfg);
     els.bigText.addEventListener('change', (e) => {
